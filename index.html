@@ -19,9 +19,9 @@
 <header class="app">
   <div class="title-row">
     <h1>HA TRAM</h1>
-    <span class="count" id="appVerMark">v1</span>
+    <span class="count" id="appVerMark">v2</span>
   </div>
-  <p class="sub">匯入 Form 1／Tree Inventory Record · 每頁 10 項 · 改動會標示 · 匯出只含有改動的列</p>
+  <p class="sub">匯入 Form 1／Tree Inventory Record · 每頁 10 項 · 撳 # 標記完成 · 改動會標示 · 匯出只含有改動的列</p>
   <div class="meta">
     <label class="job">工程／檔名 <input id="job" type="text" placeholder="可選，用於匯出檔名" autocomplete="off"></label>
     <div class="count" id="count">未匯入</div>
@@ -51,7 +51,7 @@
     <button type="button" data-filter="done">已完成</button>
     <button type="button" data-filter="changed">有改動</button>
   </div>
-  <div class="search"><input id="q" type="search" placeholder="搜尋 Tree No.／品種／ Remedial／種植位置" autocomplete="off"></div>
+  <div class="search"><input id="q" type="search" placeholder="搜尋 Tree No.／品種／Remarks／種植位置" autocomplete="off"></div>
   <input id="file" type="file" accept=".xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel">
 </div>
 <div class="toolbar bulk-prefix" id="bulkPrefix">
@@ -68,21 +68,22 @@
     <table class="sheet" id="table">
       <colgroup>
         <col class="c-num"><col class="c-tree"><col class="c-sp">
-        <col class="c-h"><col class="c-s"><col class="c-dbh">
-        <col class="c-tri"><col class="c-rem"><col class="c-pl"><col class="c-hf">
+        <col class="c-h"><col class="c-s"><col class="c-dbh"><col class="c-cav">
+        <col class="c-tri"><col class="c-pl"><col class="c-hf"><col class="c-rmk">
       </colgroup>
       <thead>
         <tr>
-          <th class="c-num" title="撳序號標記完成">#</th>
-          <th class="c-tree">Tree No.</th>
+          <th class="c-num" title="撳序號即標記完成"># <span class="u">完成</span></th>
+          <th class="c-tree">No.</th>
           <th>Species</th>
           <th>H <span class="u">m</span></th>
           <th>S <span class="u">m</span></th>
           <th>DBH <span class="u">mm</span></th>
+          <th title="Cavity">Cav</th>
           <th>Triage</th>
-          <th>Remedial</th>
           <th>Loc</th>
           <th>H / F</th>
+          <th>Remarks</th>
         </tr>
       </thead>
       <tbody id="tbody"></tbody>
@@ -93,10 +94,10 @@
 <div id="numpad">
   <div class="numpad-bar">
     <div class="lab" id="numpadLabel">H（m）</div>
-    <button type="button" class="danger-lite" id="numpadClear">清除</button>
     <button type="button" class="secondary" id="numpadNext">下一個</button>
     <button type="button" class="primary" id="numpadDone">完成</button>
   </div>
+  <p class="numpad-hint" id="numpadHint">撳入數字會直接取代原本數值；唔可以清空。若冇輸入就撳完成，會還原原本數字。</p>
   <div class="numpad-grid" id="numpadGrid"></div>
 </div>
 
@@ -107,6 +108,7 @@
     <button type="button" class="primary" id="editorDone">完成</button>
   </div>
   <input id="editorInput" type="text" inputmode="text" enterkeyhint="done" lang="zh-HK" autocomplete="off" autocorrect="off" spellcheck="false">
+  <input id="editorSearch" type="search" placeholder="搜尋缺陷（官方名單）" lang="zh-HK" autocomplete="off" spellcheck="false" hidden>
   <div class="chip-row" id="editorChips"></div>
   <div id="editorExtra"></div>
 </div>
@@ -156,6 +158,7 @@
 
 <script src="./vendor/xlsx.full.min.js"></script>
 <script src="./lib.js"></script>
+<script src="./defects.js"></script>
 <script src="./app.js"></script>
 </body>
 </html>

@@ -7,12 +7,9 @@
   const UNDO_MAX = 50;
 
   const MEASURE_KEYS = { height: "H（m）", spread: "S（m）", aggDbh: "Aggregated DBH（mm）" };
-  const EDIT_ORDER = ["species", "height", "spread", "aggDbh", "triage", "remedial", "planting", "healthForm"];
-
-  const REMEDIAL_CHIPS = [
-    { label: "Form 2 Assessment", remedial: "Form 2 Assessment", remOthers: "" },
-    { label: "Reinspection within 12 months", remedial: "Others", remOthers: "Reinspection within 12 months" }
-  ];
+  const EDIT_ORDER = ["species", "height", "spread", "aggDbh", "cavity", "triage", "planting", "healthForm", "remarks"];
+  const DEFECTS = window.HA_TRAM_DEFECTS || [];
+  const DEFECT_SHORTCUTS = window.HA_TRAM_DEFECT_SHORTCUTS || [];
 
   const state = {
     job: "",
@@ -82,6 +79,16 @@
       const data = JSON.parse(raw);
       if (!data || !Array.isArray(data.rows)) return false;
       applySnapshot(data);
+      migrateRows(state.rows);
+      Object.keys(state.originals || {}).forEach((id) => {
+        const o = state.originals[id];
+        if (o && o.cavity == null) o.cavity = "";
+        if (o && !Array.isArray(o.remarksDefects)) {
+          const parsed = Lib.parseRemarks(o.remarks || "");
+          o.remarksDefects = parsed.defects;
+          o.remarksNote = o.remarksNote || parsed.note;
+        }
+      });
       if (data.query) state.query = data.query;
       $("job").value = state.job;
       $("lockCompletedChk").checked = !!state.lockCompleted;
@@ -89,6 +96,20 @@
     } catch (e) {
       return false;
     }
+  }
+
+  function migrateRows(rows) {
+    (rows || []).forEach((r) => {
+      if (r.cavity == null) r.cavity = "";
+      else r.cavity = Lib.normalizeCavity(r.cavity);
+      if (!Array.isArray(r.remarksDefects)) {
+        const parsed = Lib.parseRemarks(r.remarks || "");
+        r.remarksDefects = parsed.defects;
+        if (r.remarksNote == null) r.remarksNote = parsed.note;
+      }
+      if (r.remarksNote == null) r.remarksNote = "";
+      r.remarks = Lib.formatRemarks(r.remarksDefects, r.remarksNote);
+    });
   }
 
   function pushUndo() {
@@ -146,11 +167,11 @@
   function rowMatchesQuery(row, q) {
     if (!q) return true;
     const blob = [
-      row.treeNo, row.species, row.remedial, row.remOthers,
-      Lib.formatRemedial(row.remedial, row.remOthers),
+      row.treeNo, row.species,
       Lib.abbreviatePlanting(row.planting), row.planting,
-      row.triage, Lib.formatHealthForm(row.health, row.form),
-      row.notInspected
+      row.triage, row.cavity, Lib.formatCavity(row.cavity),
+      Lib.formatHealthForm(row.health, row.form),
+      Lib.formatRemarksRow(row), row.notInspected
     ].join(" ").toLowerCase();
     return blob.indexOf(q) >= 0;
   }
@@ -245,7 +266,6 @@
   function cellClass(row, keys, extra) {
     const changed = [].concat(keys).some((k) => {
       if (k === "healthForm") return fieldIsChanged(row, "health") || fieldIsChanged(row, "form");
-      if (k === "remedial") return fieldIsChanged(row, "remedialDisplay");
       return fieldIsChanged(row, k);
     });
     return (extra || "") + (changed ? " changed" : "");
@@ -292,10 +312,11 @@
       tr.appendChild(textCell(row, "h", "height", Lib.formatNumber(row.height) || "—", "height"));
       tr.appendChild(textCell(row, "s", "spread", Lib.formatNumber(row.spread) || "—", "spread"));
       tr.appendChild(textCell(row, "dbh", "aggDbh", Lib.formatNumber(row.aggDbh) || "—", "aggDbh"));
+      tr.appendChild(cavityCell(row));
       tr.appendChild(triageCell(row));
-      tr.appendChild(textCell(row, "rem", "remedial", Lib.formatRemedial(row.remedial, row.remOthers) || "—", "remedial"));
       tr.appendChild(plantingCell(row));
       tr.appendChild(healthFormCell(row));
+      tr.appendChild(remarksCell(row));
       frag.appendChild(tr);
     });
     tbody.replaceChildren(frag);
@@ -304,7 +325,9 @@
   function numCell(row, n) {
     const td = document.createElement("td");
     td.className = "num" + (row.done ? " done" : "");
-    td.innerHTML = '<div class="cell">' + n + "</div>";
+    td.title = row.done ? "已完成（再撳可取消／解鎖）" : "撳此標記完成";
+    const mark = row.done ? '<span class="done-mark">✓</span>' : '<span class="done-mark">完成</span>';
+    td.innerHTML = '<div class="cell"><span>' + n + "</span>" + mark + "</div>";
     td.addEventListener("click", (ev) => {
       ev.stopPropagation();
       setActive(row.id);
@@ -360,12 +383,34 @@
     return td;
   }
 
+  function cavityCell(row) {
+    const td = document.createElement("td");
+    td.className = cellClass(row, "cavity", "cav");
+    td.title = Lib.normalizeCavity(row.cavity) || "Cavity";
+    td.innerHTML = '<div class="cell"><span class="v">' + escapeHtml(Lib.formatCavity(row.cavity) || "—") + "</span></div>";
+    td.addEventListener("click", () => openEditor(row, "cavity"));
+    return td;
+  }
+
+  function remarksCell(row) {
+    const td = document.createElement("td");
+    td.className = cellClass(row, "remarks", "rmk");
+    const text = Lib.formatRemarksRow(row);
+    td.title = text;
+    td.innerHTML = '<div class="cell"><span class="v">' + escapeHtml(text || "—") + "</span></div>";
+    td.addEventListener("click", () => openEditor(row, "remarks"));
+    return td;
+  }
+
   function escapeHtml(s) {
     return String(s == null ? "" : s)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
   function openEditor(row, key) {
+    if (state.editor && (state.editor.id !== row.id || state.editor.key !== key)) {
+      settleEditor();
+    }
     setActive(row.id);
     if (rejectLocked(row)) { render(); return; }
     if (MEASURE_KEYS[key]) {
@@ -378,8 +423,8 @@
 
   function openNumpad(row, key) {
     hideEditors();
-    state.editor = { id: row.id, key: key, value: Lib.formatNumber(row[key]) };
-    $("numpadLabel").textContent = (row.treeNo || "") + " · " + MEASURE_KEYS[key];
+    const original = Lib.formatNumber(row[key]);
+    state.editor = { id: row.id, key: key, original: original, value: "", replacing: true };
     const grid = $("numpadGrid");
     grid.replaceChildren();
     ["1","2","3","4","5","6","7","8","9",".","0","⌫"].forEach((k) => {
@@ -395,15 +440,20 @@
       grid.appendChild(b);
     });
     $("numpad").classList.add("open");
+    liveMeasure(state.editor);
     render();
   }
 
   function numpadPress(key) {
     const ed = state.editor;
     if (!ed) return;
+    if (ed.replacing) {
+      ed.replacing = false;
+      ed.value = "";
+    }
     let v = String(ed.value || "");
     if (key === "⌫") v = v.slice(0, -1);
-    else if (key === "." ) { if (v.indexOf(".") < 0) v += "."; }
+    else if (key === ".") { if (v.indexOf(".") < 0) v += "."; }
     else v += key;
     ed.value = v;
     liveMeasure(ed);
@@ -412,7 +462,31 @@
   function liveMeasure(ed) {
     const row = rowById(ed.id);
     if (!row) return;
-    $("numpadLabel").textContent = (row.treeNo || "") + " · " + MEASURE_KEYS[ed.key] + (ed.value !== "" ? "　" + ed.value : "");
+    const orig = ed.original == null ? "" : String(ed.original);
+    let text = (row.treeNo || "") + " · " + MEASURE_KEYS[ed.key];
+    if (ed.replacing || ed.value === "") text += "　原本 " + (orig || "（空）") + "　← 輸入新數字取代";
+    else if (orig && orig !== String(ed.value)) text += "　" + orig + " → " + ed.value;
+    else text += "　" + ed.value;
+    $("numpadLabel").textContent = text;
+  }
+
+  function measureCommitValue(ed) {
+    const typed = String(ed.value || "").trim();
+    if (typed === "") return ed.original === "" ? "" : Lib.parseNumber(ed.original);
+    return Lib.parseNumber(typed);
+  }
+
+  function quietCommitMeasure() {
+    const ed = state.editor;
+    if (!ed || !MEASURE_KEYS[ed.key]) return;
+    const row = rowById(ed.id);
+    if (!row) return;
+    const nextVal = measureCommitValue(ed);
+    if (String(Lib.formatNumber(row[ed.key])) !== String(Lib.formatNumber(nextVal))) {
+      applyEdit(row, (r) => { r[ed.key] = nextVal; });
+    } else {
+      setActive(row.id);
+    }
   }
 
   function commitMeasure(moveNext) {
@@ -420,14 +494,23 @@
     if (!ed) return;
     const row = rowById(ed.id);
     if (!row) { hideEditors(); return; }
-    const nextVal = ed.value === "" ? "" : Lib.parseNumber(ed.value);
+    const nextVal = measureCommitValue(ed);
     if (String(Lib.formatNumber(row[ed.key])) !== String(Lib.formatNumber(nextVal))) {
       applyEdit(row, (r) => { r[ed.key] = nextVal; });
     } else {
       setActive(row.id); render();
     }
-    if (moveNext) openNext(row, ed.key);
+    const key = ed.key;
+    if (moveNext) openNext(row, key);
     else hideEditors();
+  }
+
+  function settleEditor() {
+    const ed = state.editor;
+    if (!ed) return;
+    if (MEASURE_KEYS[ed.key]) quietCommitMeasure();
+    else quietCommitBar();
+    hideEditors();
   }
 
   function openBar(row, key) {
@@ -441,6 +524,8 @@
     extra.replaceChildren();
     input.style.display = "";
     input.value = "";
+    const search = $("editorSearch");
+    if (search) { search.hidden = true; search.value = ""; }
 
     if (key === "species") {
       label.textContent = (row.treeNo || "") + " · 品種（中文）";
@@ -488,33 +573,23 @@
         openBar(rowById(row.id), key);
       });
       chips.appendChild(clr);
-    } else if (key === "remedial") {
-      label.textContent = (row.treeNo || "") + " · Remedial action";
-      input.placeholder = "例如 Form 2 Assessment 或 Reinspection within 12 months";
-      input.value = Lib.formatRemedial(row.remedial, row.remOthers);
-      REMEDIAL_CHIPS.forEach((opt) => {
+    } else if (key === "cavity") {
+      label.textContent = (row.treeNo || "") + " · Cavity";
+      input.style.display = "none";
+      [["YES", "Y ／ YES"], ["NO", "N ／ NO"], ["", "（空白）"]].forEach((item) => {
         const b = document.createElement("button");
-        const cur = Lib.formatRemedial(row.remedial, row.remOthers);
         b.type = "button";
-        b.className = "chip" + (cur === opt.label ? " on" : "");
-        b.textContent = opt.label;
+        b.className = "chip" + (Lib.normalizeCavity(row.cavity) === item[0] ? " on" : "");
+        b.textContent = item[1];
         b.addEventListener("click", () => {
-          applyEdit(row, (r) => { r.remedial = opt.remedial; r.remOthers = opt.remOthers; });
+          applyEdit(row, (r) => { r.cavity = item[0]; });
           state.editor = { id: row.id, key: key };
           openBar(rowById(row.id), key);
         });
         chips.appendChild(b);
       });
-      const clr = document.createElement("button");
-      clr.type = "button";
-      clr.className = "chip danger-lite";
-      clr.textContent = "清空";
-      clr.addEventListener("click", () => {
-        applyEdit(row, (r) => { r.remedial = ""; r.remOthers = ""; });
-        state.editor = { id: row.id, key: key };
-        openBar(rowById(row.id), key);
-      });
-      chips.appendChild(clr);
+    } else if (key === "remarks") {
+      fillRemarksEditor(row, label, input, search, chips, extra);
     } else if (key === "healthForm") {
       label.textContent = (row.treeNo || "") + " · Health / Form";
       input.style.display = "none";
@@ -524,6 +599,122 @@
     if (input.style.display !== "none") {
       setTimeout(() => { input.focus(); input.select(); }, 30);
     }
+  }
+
+
+  function fillRemarksEditor(row, label, input, search, chips, extra) {
+    const current = Lib.remarksList(row).slice();
+    const note = Lib.remarksNoteOf(row);
+    state.editor = { id: row.id, key: "remarks", defects: current, note: note, filter: (state.editor && state.editor.filter) || "" };
+    label.textContent = (row.treeNo || "") + " · Remarks（可多選官方缺陷）";
+    input.style.display = "none";
+    if (search) {
+      search.hidden = false;
+      search.value = state.editor.filter || "";
+      search.placeholder = "搜尋缺陷（官方名單）";
+    }
+    DEFECT_SHORTCUTS.forEach((name) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip" + (current.indexOf(name) >= 0 ? " on" : "");
+      b.textContent = name;
+      b.addEventListener("click", () => toggleRemarkDefect(row.id, name));
+      chips.appendChild(b);
+    });
+    const clr = document.createElement("button");
+    clr.type = "button";
+    clr.className = "chip danger-lite";
+    clr.textContent = "清空已選";
+    clr.addEventListener("click", () => {
+      const ed = state.editor;
+      if (!ed || ed.key !== "remarks") return;
+      ed.defects = [];
+      refreshRemarksEditor();
+    });
+    chips.appendChild(clr);
+
+    const selected = document.createElement("div");
+    selected.className = "selected-defects";
+    selected.id = "selectedDefects";
+    current.forEach((name) => {
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = name;
+      selected.appendChild(tag);
+    });
+    extra.appendChild(selected);
+
+    const list = document.createElement("div");
+    list.className = "defect-list";
+    list.id = "defectList";
+    extra.appendChild(list);
+    renderDefectList();
+
+    const noteBox = document.createElement("div");
+    noteBox.className = "defect-note";
+    noteBox.innerHTML = '<div class="lab">額外備註（可選）</div>';
+    const noteInput = document.createElement("input");
+    noteInput.type = "text";
+    noteInput.id = "remarksNoteInput";
+    noteInput.lang = "zh-HK";
+    noteInput.autocomplete = "off";
+    noteInput.placeholder = "可加短註，或用手寫";
+    noteInput.value = note;
+    noteInput.addEventListener("input", () => {
+      if (state.editor && state.editor.key === "remarks") state.editor.note = noteInput.value;
+    });
+    noteBox.appendChild(noteInput);
+    extra.appendChild(noteBox);
+  }
+
+  function toggleRemarkDefect(rowId, name) {
+    const ed = state.editor;
+    if (!ed || ed.key !== "remarks" || ed.id !== rowId) return;
+    const i = ed.defects.indexOf(name);
+    if (i >= 0) ed.defects.splice(i, 1);
+    else ed.defects.push(name);
+    refreshRemarksEditor();
+  }
+
+  function renderDefectList() {
+    const list = $("defectList");
+    const ed = state.editor;
+    if (!list || !ed || ed.key !== "remarks") return;
+    const q = (ed.filter || "").trim().toLowerCase();
+    const selected = new Set(ed.defects);
+    list.replaceChildren();
+    let shown = 0;
+    DEFECTS.forEach((name) => {
+      if (q && name.toLowerCase().indexOf(q) < 0) return;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = selected.has(name) ? "on" : "";
+      b.textContent = (selected.has(name) ? "✓ " : "") + name;
+      b.addEventListener("click", () => toggleRemarkDefect(ed.id, name));
+      list.appendChild(b);
+      shown++;
+    });
+    if (!shown) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding:10px;color:#5c6b62;font-size:13px;";
+      empty.textContent = q ? "名單冇呢個名（只可用官方缺陷）" : "官方名單空白";
+      list.appendChild(empty);
+    }
+  }
+
+  function refreshRemarksEditor() {
+    const ed = state.editor;
+    const row = ed && rowById(ed.id);
+    if (!row) return;
+    const label = $("editorLabel");
+    const input = $("editorInput");
+    const search = $("editorSearch");
+    const chips = $("editorChips");
+    const extra = $("editorExtra");
+    chips.replaceChildren();
+    extra.replaceChildren();
+    fillRemarksEditor(row, label, input, search, chips, extra);
+    if (search && !search.hidden) search.focus();
   }
 
   function buildConditionPad(row) {
@@ -558,30 +749,51 @@
     return wrap;
   }
 
+  function applyBarChanges(ed, row) {
+    const input = $("editorInput");
+    if (ed.key === "species" && input && input.style.display !== "none") {
+      const next = Lib.extractChineseSpecies(input.value);
+      if (next !== (row.species || "")) applyEdit(row, (r) => { r.species = next; });
+      else setActive(row.id);
+    } else if (ed.key === "planting" && input && input.style.display !== "none") {
+      const typed = Lib.trim(input.value);
+      const full = typed ? (Lib.expandPlanting(typed) || typed) : "";
+      if ((full || "") !== (row.planting || "")) applyEdit(row, (r) => { r.planting = full; });
+      else setActive(row.id);
+    } else if (ed.key === "remarks") {
+      const noteEl = $("remarksNoteInput");
+      const defects = (ed.defects || []).slice();
+      const note = Lib.trim(noteEl ? noteEl.value : ed.note);
+      const next = Lib.formatRemarks(defects, note);
+      if (next !== Lib.formatRemarksRow(row)) {
+        applyEdit(row, (r) => {
+          r.remarksDefects = defects;
+          r.remarksNote = note;
+          r.remarks = next;
+        });
+      } else setActive(row.id);
+    } else {
+      setActive(row.id);
+    }
+  }
+
+  function quietCommitBar() {
+    const ed = state.editor;
+    if (!ed || MEASURE_KEYS[ed.key]) return;
+    const row = rowById(ed.id);
+    if (!row) return;
+    applyBarChanges(ed, row);
+  }
+
   function commitBar(moveNext) {
     const ed = state.editor;
     if (!ed) return;
     const row = rowById(ed.id);
     if (!row) { hideEditors(); return; }
-    const input = $("editorInput");
-    if (ed.key === "species" && input.style.display !== "none") {
-      const next = Lib.extractChineseSpecies(input.value);
-      if (next !== (row.species || "")) applyEdit(row, (r) => { r.species = next; });
-      else { setActive(row.id); render(); }
-    } else if (ed.key === "planting" && input.style.display !== "none") {
-      const typed = Lib.trim(input.value);
-      const full = typed ? (Lib.expandPlanting(typed) || typed) : "";
-      if ((full || "") !== (row.planting || "")) applyEdit(row, (r) => { r.planting = full; });
-      else { setActive(row.id); render(); }
-    } else if (ed.key === "remedial" && input.style.display !== "none") {
-      const typed = Lib.trim(input.value);
-      const parts = Lib.splitRemedial(typed);
-      const same = (parts.remedial === (row.remedial || "") && parts.remOthers === (row.remOthers || ""))
-        || Lib.formatRemedial(parts.remedial, parts.remOthers) === Lib.formatRemedial(row.remedial, row.remOthers);
-      if (!same) applyEdit(row, (r) => { r.remedial = parts.remedial; r.remOthers = parts.remOthers; });
-      else { setActive(row.id); render(); }
-    }
-    if (moveNext) openNext(row, ed.key);
+    const key = ed.key;
+    applyBarChanges(ed, row);
+    render();
+    if (moveNext) openNext(row, key);
     else hideEditors();
   }
 
@@ -759,15 +971,18 @@
       toggleDone(row);
     });
 
-    $("numpadClear").addEventListener("click", () => {
-      if (state.editor) { state.editor.value = ""; liveMeasure(state.editor); }
-    });
     $("numpadNext").addEventListener("click", () => commitMeasure(true));
     $("numpadDone").addEventListener("click", () => commitMeasure(false));
     $("editorNext").addEventListener("click", () => commitBar(true));
     $("editorDone").addEventListener("click", () => commitBar(false));
     $("editorInput").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); commitBar(false); }
+    });
+    $("editorSearch").addEventListener("input", (ev) => {
+      if (state.editor && state.editor.key === "remarks") {
+        state.editor.filter = ev.target.value;
+        renderDefectList();
+      }
     });
 
     $("unlockCancel").addEventListener("click", () => { state.pendingUnlock = null; $("unlockDlg").close(); });

@@ -63,11 +63,12 @@
     { key: "height", label: "Height (m)", labelZh: "Height" },
     { key: "spread", label: "Crown Spread (m)", labelZh: "Spread" },
     { key: "aggDbh", label: "Aggregated DBH (mm)", labelZh: "Aggregated DBH" },
+    { key: "cavity", label: "Cavity", labelZh: "Cavity" },
     { key: "triage", label: "Triage Colour", labelZh: "Triage" },
-    { key: "remedialDisplay", label: "Remedial Action", labelZh: "Remedial action", virtual: true },
     { key: "planting", label: "Planting Location", labelZh: "Planting location" },
     { key: "health", label: "Health", labelZh: "Health" },
-    { key: "form", label: "Tree Form", labelZh: "Form" }
+    { key: "form", label: "Tree Form", labelZh: "Form" },
+    { key: "remarks", label: "Remarks", labelZh: "Remarks", virtual: true }
   ];
 
   var HEADER_ALIASES = {
@@ -89,7 +90,9 @@
     form2Attached: ["form2 attached", "form 2 attached"],
     locationEng: ["location (eng)", "location (english)"],
     locationChi: ["location (chi)", "location (chinese)"],
-    sn: ["s/n", "sn", "serial no"]
+    sn: ["s/n", "sn", "serial no"],
+    cavity: ["cavity"],
+    remarks: ["remarks", "remark", "defects", "defect"]
   };
 
   function trim(v) {
@@ -242,6 +245,61 @@
     return { remedial: s, remOthers: "" };
   }
 
+
+  function normalizeCavity(raw) {
+    var s = trim(raw).toUpperCase();
+    if (!s) return "";
+    if (s === "YES" || s === "Y" || s === "TRUE" || s === "1" || s === "有") return "YES";
+    if (s === "NO" || s === "N" || s === "FALSE" || s === "0" || s === "無" || s === "没有" || s === "沒有") return "NO";
+    return trim(raw);
+  }
+
+  function formatCavity(raw) {
+    var c = normalizeCavity(raw);
+    if (c === "YES") return "Y";
+    if (c === "NO") return "N";
+    return c;
+  }
+
+  function remarksList(row) {
+    if (!row) return [];
+    if (Array.isArray(row.remarksDefects)) {
+      return row.remarksDefects.map(trim).filter(Boolean);
+    }
+    return parseRemarks(row.remarks || "").defects;
+  }
+
+  function remarksNoteOf(row) {
+    if (!row) return "";
+    if (row.remarksNote != null && String(row.remarksNote) !== "") return trim(row.remarksNote);
+    return parseRemarks(row.remarks || "").note;
+  }
+
+  function formatRemarks(defects, note) {
+    var list = (defects || []).map(trim).filter(Boolean);
+    var n = trim(note);
+    var s = list.join("; ");
+    if (s && n) return s + " — " + n;
+    return s || n;
+  }
+
+  function formatRemarksRow(row) {
+    return formatRemarks(remarksList(row), remarksNoteOf(row));
+  }
+
+  function parseRemarks(text) {
+    var s = trim(text);
+    if (!s) return { defects: [], note: "" };
+    var note = "";
+    var dash = s.split(/\s+—\s+|\s+–\s+/);
+    if (dash.length >= 2) {
+      note = dash.slice(1).join(" — ").trim();
+      s = dash[0].trim();
+    }
+    var defects = s ? s.split(/\s*;\s*|\s*\|\s*/).map(trim).filter(Boolean) : [];
+    return { defects: defects, note: note };
+  }
+
   function formatNumber(v) {
     if (v == null || v === "") return "";
     if (typeof v === "number") {
@@ -285,10 +343,11 @@
       spread: formatNumber(row.spread),
       aggDbh: formatNumber(row.aggDbh),
       triage: normalizeTriage(row.triage),
-      remedialDisplay: formatRemedial(row.remedial, row.remOthers),
+      cavity: normalizeCavity(row.cavity),
       planting: normalizePlantingKey(expandPlanting(row.planting) || row.planting),
       health: normalizeCondition(row.health),
-      form: normalizeCondition(row.form)
+      form: normalizeCondition(row.form),
+      remarks: formatRemarksRow(row)
     };
   }
 
@@ -317,7 +376,8 @@
   }
 
   function displayField(row, key) {
-    if (key === "remedialDisplay") return formatRemedial(row.remedial, row.remOthers);
+    if (key === "remarks") return formatRemarksRow(row);
+    if (key === "cavity") return formatCavity(row.cavity);
     if (key === "height" || key === "spread" || key === "aggDbh") return formatNumber(row[key]);
     if (key === "health" || key === "form") return normalizeCondition(row[key]) || "";
     if (key === "triage") return normalizeTriage(row.triage) || "";
@@ -437,11 +497,15 @@
       spread: "",
       aggDbh: "",
       triage: "",
+      cavity: "",
       remedial: "",
       remOthers: "",
       planting: "",
       health: "",
       form: "",
+      remarksDefects: [],
+      remarksNote: "",
+      remarks: "",
       status: "",
       overall: "",
       notInspected: "",
@@ -477,10 +541,15 @@
       row.spread = parseNumber(cellAt(src, map.spread));
       row.aggDbh = parseNumber(cellAt(src, map.aggDbh));
       row.triage = normalizeTriage(cellAt(src, map.triage));
+      row.cavity = normalizeCavity(cellAt(src, map.cavity));
       row.remedial = trim(cellAt(src, map.remedial));
       row.remOthers = trim(cellAt(src, map.remOthers));
       if (/^nil$/i.test(row.remOthers)) row.remOthers = "";
       row.planting = expandPlanting(cellAt(src, map.planting)) || trim(cellAt(src, map.planting));
+      var remParsed = parseRemarks(cellAt(src, map.remarks));
+      row.remarksDefects = remParsed.defects;
+      row.remarksNote = remParsed.note;
+      row.remarks = formatRemarks(row.remarksDefects, row.remarksNote);
       row.health = normalizeCondition(cellAt(src, map.health));
       row.form = normalizeCondition(cellAt(src, map.form));
       row.status = trim(cellAt(src, map.status));
@@ -546,11 +615,15 @@
       spread: row.spread,
       aggDbh: row.aggDbh,
       triage: row.triage,
+      cavity: row.cavity,
       remedial: row.remedial,
       remOthers: row.remOthers,
       planting: row.planting,
       health: row.health,
-      form: row.form
+      form: row.form,
+      remarksDefects: (row.remarksDefects || []).slice(),
+      remarksNote: row.remarksNote || "",
+      remarks: formatRemarksRow(row)
     };
   }
 
@@ -584,20 +657,22 @@
     { key: "height", header: "Height (m)", width: 12 },
     { key: "spread", header: "Crown Spread (m)", width: 16 },
     { key: "aggDbh", header: "Aggregated DBH (mm)", width: 20 },
+    { key: "cavity", header: "Cavity", width: 10 },
     { key: "triage", header: "Triage Colour", width: 14 },
-    { key: "remedialDisplay", header: "Remedial Action", width: 32 },
     { key: "plantingAbbr", header: "Planting Location (簡寫)", width: 16 },
     { key: "planting", header: "Planting Location", width: 24 },
     { key: "health", header: "Health", width: 12 },
     { key: "form", header: "Tree Form", width: 12 },
     { key: "healthForm", header: "Health / Form", width: 14 },
+    { key: "remarks", header: "Remarks", width: 40 },
     { key: "changedFields", header: "改動欄位", width: 36 },
     { key: "done", header: "完成", width: 8 },
     { key: "notInspected", header: "Tree not inspected Reason", width: 22 }
   ];
 
   function exportCellValue(row, key, original) {
-    if (key === "remedialDisplay") return formatRemedial(row.remedial, row.remOthers);
+    if (key === "cavity") return normalizeCavity(row.cavity);
+    if (key === "remarks") return formatRemarksRow(row);
     if (key === "plantingAbbr") return abbreviatePlanting(row.planting);
     if (key === "planting") return expandPlanting(row.planting) || trim(row.planting);
     if (key === "health") return conditionLabel(row.health);
@@ -638,7 +713,7 @@
         var cells = EXPORT_COLS.map(function (col) {
           var value = exportCellValue(row, col.key, original);
           var changed = false;
-          if (col.key === "remedialDisplay") changed = fieldChanged(row, original, "remedialDisplay");
+          if (col.key === "remarks") changed = fieldChanged(row, original, "remarks");
           else if (col.key === "plantingAbbr" || col.key === "planting") changed = fieldChanged(row, original, "planting");
           else if (col.key === "healthForm") {
             changed = fieldChanged(row, original, "health") || fieldChanged(row, original, "form");
@@ -1019,6 +1094,12 @@
     parseHealthForm: parseHealthForm,
     formatRemedial: formatRemedial,
     splitRemedial: splitRemedial,
+    normalizeCavity: normalizeCavity,
+    formatCavity: formatCavity,
+    formatRemarks: formatRemarks,
+    formatRemarksRow: formatRemarksRow,
+    parseRemarks: parseRemarks,
+    remarksList: remarksList,
     formatNumber: formatNumber,
     parseNumber: parseNumber,
     changedFields: changedFields,

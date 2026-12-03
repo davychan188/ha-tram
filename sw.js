@@ -1,10 +1,11 @@
-const CACHE = "ha-tram-v1";
+const CACHE = "ha-tram-v2";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./lib.js",
+  "./defects.js",
   "./manifest.json",
   "./apple-touch-icon.png",
   "./icon-192.png",

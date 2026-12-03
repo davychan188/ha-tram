@@ -1,0 +1,829 @@
+/* Field Tree Schedule Lite — UI */
+(function () {
+  "use strict";
+  const Lib = window.TreeFieldLib;
+  const PAGE_SIZE = Lib.PAGE_SIZE;
+  const STORE_KEY = "ha-tram-v1";
+  const UNDO_MAX = 50;
+
+  const MEASURE_KEYS = { height: "H（m）", spread: "S（m）", aggDbh: "Aggregated DBH（mm）" };
+  const EDIT_ORDER = ["species", "height", "spread", "aggDbh", "triage", "remedial", "planting", "healthForm"];
+
+  const REMEDIAL_CHIPS = [
+    { label: "Form 2 Assessment", remedial: "Form 2 Assessment", remOthers: "" },
+    { label: "Reinspection within 12 months", remedial: "Others", remOthers: "Reinspection within 12 months" }
+  ];
+
+  const state = {
+    job: "",
+    meta: {},
+    rows: [],
+    originals: {},
+    page: 0,
+    filter: "all",
+    query: "",
+    activeId: "",
+    lockCompleted: true,
+    undo: [],
+    redo: [],
+    editor: null,
+    pendingFile: null,
+    pendingUnlock: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("show"), 2200);
+  }
+
+  function snapshotData() {
+    return JSON.parse(JSON.stringify({
+      job: state.job,
+      meta: state.meta,
+      rows: state.rows,
+      originals: state.originals,
+      lockCompleted: state.lockCompleted,
+      activeId: state.activeId,
+      page: state.page,
+      filter: state.filter
+    }));
+  }
+
+  function applySnapshot(data) {
+    state.job = data.job || "";
+    state.meta = data.meta || {};
+    state.rows = data.rows || [];
+    state.originals = data.originals || {};
+    state.lockCompleted = data.lockCompleted !== false;
+    state.activeId = data.activeId || "";
+    state.page = data.page || 0;
+    state.filter = data.filter || "all";
+  }
+
+  function save() {
+    try {
+      const payload = snapshotData();
+      payload.query = state.query;
+      payload.savedAt = new Date().toISOString();
+      localStorage.setItem(STORE_KEY, JSON.stringify(payload));
+    } catch (e) {}
+    syncUndoButtons();
+  }
+
+  function loadStore() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.rows)) return false;
+      applySnapshot(data);
+      if (data.query) state.query = data.query;
+      $("job").value = state.job;
+      $("lockCompletedChk").checked = !!state.lockCompleted;
+      return data.rows.length > 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function pushUndo() {
+    state.undo.push(snapshotData());
+    if (state.undo.length > UNDO_MAX) state.undo.shift();
+    state.redo = [];
+    syncUndoButtons();
+  }
+
+  function undo() {
+    if (!state.undo.length) return;
+    state.redo.push(snapshotData());
+    applySnapshot(state.undo.pop());
+    $("job").value = state.job;
+    $("lockCompletedChk").checked = !!state.lockCompleted;
+    hideEditors();
+    save();
+    render();
+    toast("已還原上一步");
+  }
+
+  function redo() {
+    if (!state.redo.length) return;
+    state.undo.push(snapshotData());
+    applySnapshot(state.redo.pop());
+    $("job").value = state.job;
+    $("lockCompletedChk").checked = !!state.lockCompleted;
+    hideEditors();
+    save();
+    render();
+    toast("已重做");
+  }
+
+  function syncUndoButtons() {
+    $("btnUndo").disabled = !state.undo.length;
+    $("btnRedo").disabled = !state.redo.length;
+  }
+
+  function rowById(id) {
+    return state.rows.find((r) => r.id === id);
+  }
+
+  function originalOf(row) {
+    return row ? state.originals[row.id] : null;
+  }
+
+  function isChanged(row) {
+    return Lib.isRowChanged(row, originalOf(row));
+  }
+
+  function fieldIsChanged(row, key) {
+    return Lib.changedFields(row, originalOf(row)).some((f) => f.key === key);
+  }
+
+  function rowMatchesQuery(row, q) {
+    if (!q) return true;
+    const blob = [
+      row.treeNo, row.species, row.remedial, row.remOthers,
+      Lib.formatRemedial(row.remedial, row.remOthers),
+      Lib.abbreviatePlanting(row.planting), row.planting,
+      row.triage, Lib.formatHealthForm(row.health, row.form),
+      row.notInspected
+    ].join(" ").toLowerCase();
+    return blob.indexOf(q) >= 0;
+  }
+
+  function filteredIndexes() {
+    const q = state.query.trim().toLowerCase();
+    const out = [];
+    state.rows.forEach((row, i) => {
+      if (state.filter === "done" && !row.done) return;
+      if (state.filter === "undone" && row.done) return;
+      if (state.filter === "changed" && !isChanged(row)) return;
+      if (!rowMatchesQuery(row, q)) return;
+      out.push(i);
+    });
+    return out;
+  }
+
+  function pageIndexes() {
+    const all = filteredIndexes();
+    const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE) || 1);
+    if (state.page >= pages) state.page = pages - 1;
+    if (state.page < 0) state.page = 0;
+    const start = state.page * PAGE_SIZE;
+    return { all, slice: all.slice(start, start + PAGE_SIZE), pages };
+  }
+
+  function updateCount() {
+    const total = state.rows.length;
+    const changed = Lib.changedRows(state.rows, state.originals).length;
+    const done = state.rows.filter((r) => r.done).length;
+    if (!total) {
+      $("count").textContent = "未匯入";
+    } else {
+      $("count").textContent = "共 " + total + " 棵 · 已完成 " + done + " · 有改動 " + changed;
+    }
+    const bits = [];
+    if (state.meta.estate) bits.push(state.meta.estate);
+    if (state.meta.contract) bits.push(state.meta.contract);
+    if (state.meta.inspectionDate) bits.push(state.meta.inspectionDate);
+    $("metaBits").textContent = bits.join(" · ");
+  }
+
+  function hideEditors() {
+    $("numpad").classList.remove("open");
+    $("editorBar").classList.remove("open");
+    state.editor = null;
+  }
+
+  function rejectLocked(row) {
+    if (!row) return true;
+    if (state.lockCompleted && row.done) {
+      state.pendingUnlock = row.id;
+      const dlg = $("unlockDlg");
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+      return true;
+    }
+    return false;
+  }
+
+  function setActive(id) {
+    state.activeId = id;
+  }
+
+  function toggleDone(row) {
+    if (!row) return;
+    if (state.lockCompleted && row.done) {
+      state.pendingUnlock = row.id;
+      const dlg = $("unlockDlg");
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+      return;
+    }
+    pushUndo();
+    row.done = !row.done;
+    setActive(row.id);
+    save();
+    render();
+    toast(row.done ? row.treeNo + " 已完成" : row.treeNo + " 已取消完成");
+  }
+
+  function applyEdit(row, mutator) {
+    if (!row || rejectLocked(row)) return false;
+    pushUndo();
+    mutator(row);
+    setActive(row.id);
+    save();
+    render();
+    return true;
+  }
+
+  function cellClass(row, keys, extra) {
+    const changed = [].concat(keys).some((k) => {
+      if (k === "healthForm") return fieldIsChanged(row, "health") || fieldIsChanged(row, "form");
+      if (k === "remedial") return fieldIsChanged(row, "remedialDisplay");
+      return fieldIsChanged(row, k);
+    });
+    return (extra || "") + (changed ? " changed" : "");
+  }
+
+  function render() {
+    const tbody = $("tbody");
+    const hint = $("dropHint");
+    const wrap = $("wrap");
+    const info = pageIndexes();
+    $("pageLabel").textContent = "第 " + (info.pages ? state.page + 1 : 1) + " / " + info.pages + " 頁";
+    $("btnPrev").disabled = state.page <= 0;
+    $("btnNext").disabled = state.page >= info.pages - 1;
+    document.querySelectorAll("#viewFilter button[data-filter]").forEach((btn) => {
+      btn.classList.toggle("on", btn.getAttribute("data-filter") === state.filter);
+    });
+    $("btnMarkDone").classList.toggle("on", !!(state.activeId && rowById(state.activeId) && rowById(state.activeId).done));
+
+    updateCount();
+
+    if (!state.rows.length) {
+      hint.hidden = false;
+      wrap.hidden = true;
+      tbody.replaceChildren();
+      return;
+    }
+    hint.hidden = true;
+    wrap.hidden = false;
+
+    const frag = document.createDocumentFragment();
+    const q = state.query.trim().toLowerCase();
+    info.slice.forEach((idx) => {
+      const row = state.rows[idx];
+      const tr = document.createElement("tr");
+      if (row.done) tr.classList.add("done");
+      if (row.id === state.activeId) tr.classList.add("active");
+      if (row.notInspected && /removed/i.test(row.notInspected)) tr.classList.add("removed");
+      if (q && rowMatchesQuery(row, q)) tr.classList.add("search-hit");
+      tr.dataset.id = row.id;
+
+      tr.appendChild(numCell(row, idx + 1));
+      tr.appendChild(treeCell(row));
+      tr.appendChild(textCell(row, "sp", "species", row.species || "—", "species"));
+      tr.appendChild(textCell(row, "h", "height", Lib.formatNumber(row.height) || "—", "height"));
+      tr.appendChild(textCell(row, "s", "spread", Lib.formatNumber(row.spread) || "—", "spread"));
+      tr.appendChild(textCell(row, "dbh", "aggDbh", Lib.formatNumber(row.aggDbh) || "—", "aggDbh"));
+      tr.appendChild(triageCell(row));
+      tr.appendChild(textCell(row, "rem", "remedial", Lib.formatRemedial(row.remedial, row.remOthers) || "—", "remedial"));
+      tr.appendChild(plantingCell(row));
+      tr.appendChild(healthFormCell(row));
+      frag.appendChild(tr);
+    });
+    tbody.replaceChildren(frag);
+  }
+
+  function numCell(row, n) {
+    const td = document.createElement("td");
+    td.className = "num" + (row.done ? " done" : "");
+    td.innerHTML = '<div class="cell">' + n + "</div>";
+    td.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setActive(row.id);
+      toggleDone(row);
+    });
+    return td;
+  }
+
+  function treeCell(row) {
+    const td = document.createElement("td");
+    td.className = cellClass(row, "treeNo", "tree");
+    let html = '<div class="cell"><span class="v">' + escapeHtml(row.treeNo) + "</span>";
+    if (row.notInspected) html += '<span class="badge-ni">' + escapeHtml(row.notInspected) + "</span>";
+    html += "</div>";
+    td.innerHTML = html;
+    td.addEventListener("click", () => { setActive(row.id); save(); render(); });
+    return td;
+  }
+
+  function textCell(row, cls, key, text, editKey) {
+    const td = document.createElement("td");
+    td.className = cellClass(row, key, cls);
+    td.innerHTML = '<div class="cell"><span class="v">' + escapeHtml(text) + "</span></div>";
+    td.addEventListener("click", () => openEditor(row, editKey));
+    return td;
+  }
+
+  function triageCell(row) {
+    const td = document.createElement("td");
+    const t = Lib.normalizeTriage(row.triage);
+    td.className = cellClass(row, "triage", "tri" + (t ? " t-" + t : ""));
+    td.innerHTML = '<div class="cell"><span class="v">' + escapeHtml(t || "—") + "</span></div>";
+    td.addEventListener("click", () => openEditor(row, "triage"));
+    return td;
+  }
+
+  function plantingCell(row) {
+    const td = document.createElement("td");
+    const abbr = Lib.abbreviatePlanting(row.planting);
+    const full = Lib.expandPlanting(row.planting) || row.planting || "";
+    td.className = cellClass(row, "planting", "pl");
+    td.title = full;
+    td.innerHTML = '<div class="cell"><span class="v">' + escapeHtml(abbr || "—") + "</span></div>";
+    td.addEventListener("click", () => openEditor(row, "planting"));
+    return td;
+  }
+
+  function healthFormCell(row) {
+    const td = document.createElement("td");
+    td.className = cellClass(row, "healthForm", "hf");
+    td.innerHTML = '<div class="cell"><span class="v">' + escapeHtml(Lib.formatHealthForm(row.health, row.form) || "—") + "</span></div>";
+    td.addEventListener("click", () => openEditor(row, "healthForm"));
+    return td;
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function openEditor(row, key) {
+    setActive(row.id);
+    if (rejectLocked(row)) { render(); return; }
+    if (MEASURE_KEYS[key]) {
+      openNumpad(row, key);
+      return;
+    }
+    openBar(row, key);
+    render();
+  }
+
+  function openNumpad(row, key) {
+    hideEditors();
+    state.editor = { id: row.id, key: key, value: Lib.formatNumber(row[key]) };
+    $("numpadLabel").textContent = (row.treeNo || "") + " · " + MEASURE_KEYS[key];
+    const grid = $("numpadGrid");
+    grid.replaceChildren();
+    ["1","2","3","4","5","6","7","8","9",".","0","⌫"].forEach((k) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = k;
+      if (k === "⌫") b.className = "fn";
+      b.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        numpadPress(k);
+      });
+      grid.appendChild(b);
+    });
+    $("numpad").classList.add("open");
+    render();
+  }
+
+  function numpadPress(key) {
+    const ed = state.editor;
+    if (!ed) return;
+    let v = String(ed.value || "");
+    if (key === "⌫") v = v.slice(0, -1);
+    else if (key === "." ) { if (v.indexOf(".") < 0) v += "."; }
+    else v += key;
+    ed.value = v;
+    liveMeasure(ed);
+  }
+
+  function liveMeasure(ed) {
+    const row = rowById(ed.id);
+    if (!row) return;
+    $("numpadLabel").textContent = (row.treeNo || "") + " · " + MEASURE_KEYS[ed.key] + (ed.value !== "" ? "　" + ed.value : "");
+  }
+
+  function commitMeasure(moveNext) {
+    const ed = state.editor;
+    if (!ed) return;
+    const row = rowById(ed.id);
+    if (!row) { hideEditors(); return; }
+    const nextVal = ed.value === "" ? "" : Lib.parseNumber(ed.value);
+    if (String(Lib.formatNumber(row[ed.key])) !== String(Lib.formatNumber(nextVal))) {
+      applyEdit(row, (r) => { r[ed.key] = nextVal; });
+    } else {
+      setActive(row.id); render();
+    }
+    if (moveNext) openNext(row, ed.key);
+    else hideEditors();
+  }
+
+  function openBar(row, key) {
+    $("numpad").classList.remove("open");
+    state.editor = { id: row.id, key: key };
+    const label = $("editorLabel");
+    const input = $("editorInput");
+    const chips = $("editorChips");
+    const extra = $("editorExtra");
+    chips.replaceChildren();
+    extra.replaceChildren();
+    input.style.display = "";
+    input.value = "";
+
+    if (key === "species") {
+      label.textContent = (row.treeNo || "") + " · 品種（中文）";
+      input.placeholder = "輸入或手寫中文名";
+      input.value = row.species || "";
+      input.lang = "zh-HK";
+    } else if (key === "triage") {
+      label.textContent = (row.treeNo || "") + " · Triage Colour";
+      input.style.display = "none";
+      [["", "（空白）", ""], ["Yellow", "Yellow 淺黃", "yellow"], ["Orange", "Orange 淺橙", "orange"], ["Red", "Red", "red"]].forEach((item) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip " + item[2] + (Lib.normalizeTriage(row.triage) === item[0] ? " on" : "");
+        b.textContent = item[1];
+        b.addEventListener("click", () => {
+          applyEdit(row, (r) => { r.triage = item[0]; });
+          state.editor = { id: row.id, key: key };
+          openBar(rowById(row.id), key);
+        });
+        chips.appendChild(b);
+      });
+    } else if (key === "planting") {
+      label.textContent = (row.treeNo || "") + " · Planting location（簡寫）";
+      input.placeholder = "簡寫或全寫，例如 RP / RAISED PLANTER";
+      input.value = Lib.abbreviatePlanting(row.planting) || row.planting || "";
+      Lib.plantingOptions().forEach((opt) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip" + (Lib.abbreviatePlanting(row.planting) === opt.abbr ? " on" : "");
+        b.innerHTML = escapeHtml(opt.abbr) + '<span class="chip-sub">' + escapeHtml(opt.full) + "</span>";
+        b.addEventListener("click", () => {
+          applyEdit(row, (r) => { r.planting = opt.full; });
+          state.editor = { id: row.id, key: key };
+          openBar(rowById(row.id), key);
+        });
+        chips.appendChild(b);
+      });
+      const clr = document.createElement("button");
+      clr.type = "button";
+      clr.className = "chip danger-lite";
+      clr.textContent = "清空";
+      clr.addEventListener("click", () => {
+        applyEdit(row, (r) => { r.planting = ""; });
+        state.editor = { id: row.id, key: key };
+        openBar(rowById(row.id), key);
+      });
+      chips.appendChild(clr);
+    } else if (key === "remedial") {
+      label.textContent = (row.treeNo || "") + " · Remedial action";
+      input.placeholder = "例如 Form 2 Assessment 或 Reinspection within 12 months";
+      input.value = Lib.formatRemedial(row.remedial, row.remOthers);
+      REMEDIAL_CHIPS.forEach((opt) => {
+        const b = document.createElement("button");
+        const cur = Lib.formatRemedial(row.remedial, row.remOthers);
+        b.type = "button";
+        b.className = "chip" + (cur === opt.label ? " on" : "");
+        b.textContent = opt.label;
+        b.addEventListener("click", () => {
+          applyEdit(row, (r) => { r.remedial = opt.remedial; r.remOthers = opt.remOthers; });
+          state.editor = { id: row.id, key: key };
+          openBar(rowById(row.id), key);
+        });
+        chips.appendChild(b);
+      });
+      const clr = document.createElement("button");
+      clr.type = "button";
+      clr.className = "chip danger-lite";
+      clr.textContent = "清空";
+      clr.addEventListener("click", () => {
+        applyEdit(row, (r) => { r.remedial = ""; r.remOthers = ""; });
+        state.editor = { id: row.id, key: key };
+        openBar(rowById(row.id), key);
+      });
+      chips.appendChild(clr);
+    } else if (key === "healthForm") {
+      label.textContent = (row.treeNo || "") + " · Health / Form";
+      input.style.display = "none";
+      extra.appendChild(buildConditionPad(row));
+    }
+    $("editorBar").classList.add("open");
+    if (input.style.display !== "none") {
+      setTimeout(() => { input.focus(); input.select(); }, 30);
+    }
+  }
+
+  function buildConditionPad(row) {
+    const wrap = document.createElement("div");
+    wrap.className = "condition-pad";
+    [["health", "Health"], ["form", "Form"]].forEach((pair) => {
+      const col = document.createElement("div");
+      col.className = "condition-col";
+      const lab = document.createElement("div");
+      lab.className = "lab";
+      lab.textContent = pair[1];
+      col.appendChild(lab);
+      const btns = document.createElement("div");
+      btns.className = "btns";
+      const cur = Lib.normalizeCondition(row[pair[0]]);
+      Lib.CONDITION_ORDER.forEach((code) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip" + (cur === code ? " on" : "");
+        b.textContent = code;
+        b.title = Lib.CONDITION_LABEL[code] || code;
+        b.addEventListener("click", () => {
+          applyEdit(row, (r) => { r[pair[0]] = r[pair[0]] === code ? "" : code; });
+          state.editor = { id: row.id, key: "healthForm" };
+          openBar(rowById(row.id), "healthForm");
+        });
+        btns.appendChild(b);
+      });
+      col.appendChild(btns);
+      wrap.appendChild(col);
+    });
+    return wrap;
+  }
+
+  function commitBar(moveNext) {
+    const ed = state.editor;
+    if (!ed) return;
+    const row = rowById(ed.id);
+    if (!row) { hideEditors(); return; }
+    const input = $("editorInput");
+    if (ed.key === "species" && input.style.display !== "none") {
+      const next = Lib.extractChineseSpecies(input.value);
+      if (next !== (row.species || "")) applyEdit(row, (r) => { r.species = next; });
+      else { setActive(row.id); render(); }
+    } else if (ed.key === "planting" && input.style.display !== "none") {
+      const typed = Lib.trim(input.value);
+      const full = typed ? (Lib.expandPlanting(typed) || typed) : "";
+      if ((full || "") !== (row.planting || "")) applyEdit(row, (r) => { r.planting = full; });
+      else { setActive(row.id); render(); }
+    } else if (ed.key === "remedial" && input.style.display !== "none") {
+      const typed = Lib.trim(input.value);
+      const parts = Lib.splitRemedial(typed);
+      const same = (parts.remedial === (row.remedial || "") && parts.remOthers === (row.remOthers || ""))
+        || Lib.formatRemedial(parts.remedial, parts.remOthers) === Lib.formatRemedial(row.remedial, row.remOthers);
+      if (!same) applyEdit(row, (r) => { r.remedial = parts.remedial; r.remOthers = parts.remOthers; });
+      else { setActive(row.id); render(); }
+    }
+    if (moveNext) openNext(row, ed.key);
+    else hideEditors();
+  }
+
+  function openNext(row, key) {
+    const info = pageIndexes();
+    const pos = info.slice.findIndex((i) => state.rows[i].id === row.id);
+    let nextKey = EDIT_ORDER[EDIT_ORDER.indexOf(key) + 1];
+    let nextRow = row;
+    if (!nextKey) {
+      if (pos >= 0 && pos < info.slice.length - 1) {
+        nextRow = state.rows[info.slice[pos + 1]];
+        nextKey = EDIT_ORDER[0];
+      } else {
+        hideEditors();
+        toast("已到本頁最後一項");
+        return;
+      }
+    }
+    openEditor(nextRow, nextKey);
+  }
+
+  function parseArrayBuffer(buf) {
+    const wb = XLSX.read(buf, { type: "array", cellDates: true });
+    const sheetName = Lib.pickInventorySheet(wb);
+    const ws = wb.Sheets[sheetName] || wb.Sheets[wb.SheetNames[0]];
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "" });
+    return Lib.parseInventoryAoa(aoa, { sheetName: sheetName || wb.SheetNames[0] });
+  }
+
+  function applyImport(parsed) {
+    pushUndo();
+    const originals = {};
+    parsed.rows.forEach((r) => { originals[r.id] = Lib.snapshotOriginal(r); });
+    state.meta = parsed.meta || {};
+    state.rows = parsed.rows;
+    state.originals = originals;
+    state.page = 0;
+    state.activeId = parsed.rows[0] ? parsed.rows[0].id : "";
+    state.filter = "all";
+    if (!Lib.trim(state.job)) {
+      state.job = Lib.jobFromMeta(state.meta);
+      $("job").value = state.job;
+    }
+    hideEditors();
+    save();
+    render();
+    toast("已匯入 " + parsed.rows.length + " 棵");
+  }
+
+  function handleFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = parseArrayBuffer(reader.result);
+        if (!parsed.ok) {
+          toast(parsed.error || "匯入失敗");
+          return;
+        }
+        if (!parsed.rows.length) {
+          toast("檔案冇找到樹木列");
+          return;
+        }
+        if (state.rows.length) {
+          state.pendingFile = parsed;
+          $("importMsg").textContent = "檔案有 " + parsed.rows.length + " 棵（" + (parsed.meta.estate || parsed.meta.sheetName || "") + "）。取代而家嘅 " + state.rows.length + " 棵記錄？";
+          const dlg = $("importDlg");
+          if (typeof dlg.showModal === "function") dlg.showModal();
+          else dlg.setAttribute("open", "");
+          return;
+        }
+        applyImport(parsed);
+      } catch (e) {
+        console.error(e);
+        toast("無法讀取 Excel：" + (e.message || e));
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function hkStamp(d) {
+    const dt = d || new Date();
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Hong_Kong",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false
+    }).formatToParts(dt);
+    const get = (t) => (parts.find((p) => p.type === t) || {}).value;
+    return get("year") + "-" + get("month") + "-" + get("day") + " " + get("hour") + ":" + get("minute") + " HKT";
+  }
+
+  function downloadBlob(blob, filename) {
+    const a = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = filename;
+    a.rel = "noopener";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 2000);
+  }
+
+  function doExport() {
+    if (!state.rows.length) { toast("未有資料可匯出"); return; }
+    const changed = Lib.changedRows(state.rows, state.originals);
+    if (!changed.length) {
+      const dlg = $("exportEmptyDlg");
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+      return;
+    }
+    writeExport();
+  }
+
+  function writeExport() {
+    const built = Lib.buildExportXlsxBytes(state.rows, state.originals, state.meta, { exportedAt: hkStamp() });
+    const name = Lib.defaultExportFileName(state.job || Lib.jobFromMeta(state.meta), ".xlsx");
+    downloadBlob(new Blob([built.bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), name);
+    toast(built.model.changedCount ? "已匯出 " + built.model.changedCount + " 條有改動的列" : "已匯出空白改動表");
+  }
+
+  function wire() {
+    $("btnPrev").addEventListener("click", () => { state.page--; save(); render(); });
+    $("btnNext").addEventListener("click", () => { state.page++; save(); render(); });
+    $("btnUndo").addEventListener("click", undo);
+    $("btnRedo").addEventListener("click", redo);
+    $("btnExport").addEventListener("click", doExport);
+    $("btnImport").addEventListener("click", () => $("file").click());
+    $("file").addEventListener("change", (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      handleFile(f);
+    });
+    $("btnClear").addEventListener("click", () => {
+      const dlg = $("clearDlg");
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+    });
+    $("clearCancel").addEventListener("click", () => $("clearDlg").close());
+    $("clearConfirm").addEventListener("click", () => {
+      $("clearDlg").close();
+      pushUndo();
+      state.rows = [];
+      state.originals = {};
+      state.meta = {};
+      state.activeId = "";
+      state.page = 0;
+      hideEditors();
+      save();
+      render();
+      toast("已清除");
+    });
+    $("lockCompletedChk").addEventListener("change", (ev) => {
+      state.lockCompleted = ev.target.checked;
+      save();
+    });
+    document.querySelectorAll("#viewFilter button[data-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.filter = btn.getAttribute("data-filter");
+        state.page = 0;
+        save();
+        render();
+      });
+    });
+    $("q").addEventListener("input", (ev) => {
+      state.query = ev.target.value;
+      state.page = 0;
+      render();
+    });
+    $("job").addEventListener("input", (ev) => { state.job = ev.target.value; save(); });
+    $("btnMarkDone").addEventListener("click", () => {
+      const row = rowById(state.activeId) || (pageIndexes().slice[0] != null ? state.rows[pageIndexes().slice[0]] : null);
+      if (!row) { toast("請先選一行"); return; }
+      toggleDone(row);
+    });
+
+    $("numpadClear").addEventListener("click", () => {
+      if (state.editor) { state.editor.value = ""; liveMeasure(state.editor); }
+    });
+    $("numpadNext").addEventListener("click", () => commitMeasure(true));
+    $("numpadDone").addEventListener("click", () => commitMeasure(false));
+    $("editorNext").addEventListener("click", () => commitBar(true));
+    $("editorDone").addEventListener("click", () => commitBar(false));
+    $("editorInput").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); commitBar(false); }
+    });
+
+    $("unlockCancel").addEventListener("click", () => { state.pendingUnlock = null; $("unlockDlg").close(); });
+    $("unlockConfirm").addEventListener("click", () => {
+      const id = state.pendingUnlock;
+      $("unlockDlg").close();
+      const row = rowById(id);
+      state.pendingUnlock = null;
+      if (!row) return;
+      pushUndo();
+      row.done = false;
+      setActive(row.id);
+      save();
+      render();
+      toast("已解鎖 " + row.treeNo);
+    });
+    $("importCancel").addEventListener("click", () => { state.pendingFile = null; $("importDlg").close(); });
+    $("importReplace").addEventListener("click", () => {
+      const parsed = state.pendingFile;
+      state.pendingFile = null;
+      $("importDlg").close();
+      if (parsed) applyImport(parsed);
+    });
+    $("exportEmptyCancel").addEventListener("click", () => $("exportEmptyDlg").close());
+    $("exportEmptyConfirm").addEventListener("click", () => { $("exportEmptyDlg").close(); writeExport(); });
+
+    const hint = $("dropHint");
+    const body = document.body;
+    ["dragenter", "dragover"].forEach((evName) => {
+      body.addEventListener(evName, (ev) => {
+        ev.preventDefault();
+        hint.classList.add("over");
+      });
+    });
+    ["dragleave", "drop"].forEach((evName) => {
+      body.addEventListener(evName, (ev) => {
+        ev.preventDefault();
+        hint.classList.remove("over");
+      });
+    });
+    body.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (f) handleFile(f);
+    });
+
+    if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
+  }
+
+  wire();
+  if (loadStore()) {
+    render();
+    toast("已載入上次記錄");
+  } else {
+    render();
+  }
+})();

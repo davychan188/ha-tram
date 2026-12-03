@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="HA TRAM">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#1b5e3b">
+<meta http-equiv="Cache-Control" content="no-cache">
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+<link rel="stylesheet" href="./styles.css">
+<title>HA TRAM</title>
+</head>
+<body>
+<header class="app">
+  <div class="title-row">
+    <h1>HA TRAM</h1>
+    <span class="count" id="appVerMark">v1</span>
+  </div>
+  <p class="sub">匯入 Form 1／Tree Inventory Record · 每頁 10 項 · 改動會標示 · 匯出只含有改動的列</p>
+  <div class="meta">
+    <label class="job">工程／檔名 <input id="job" type="text" placeholder="可選，用於匯出檔名" autocomplete="off"></label>
+    <div class="count" id="count">未匯入</div>
+    <div class="meta-bits" id="metaBits"></div>
+  </div>
+</header>
+
+<div class="toolbar">
+  <div class="pager">
+    <button type="button" class="secondary" id="btnPrev">上一頁</button>
+    <span id="pageLabel">第 1 / 1 頁</span>
+    <button type="button" class="secondary" id="btnNext">下一頁</button>
+  </div>
+  <button type="button" class="secondary" id="btnUndo" disabled>上一步</button>
+  <button type="button" class="secondary" id="btnRedo" disabled>重做</button>
+  <button type="button" id="btnExport">匯出改動 Excel</button>
+  <button type="button" class="secondary" id="btnImport">匯入 Excel</button>
+  <button type="button" class="danger" id="btnClear">清除全部</button>
+  <label class="lock-toggle" for="lockCompletedChk" title="剔選後，已完成的資料會鎖定，避免不小心改動">
+    <input type="checkbox" id="lockCompletedChk" checked>
+    <span>鎖定已完成</span>
+  </label>
+  <div class="view-filter" id="viewFilter" role="group" aria-label="顯示範圍">
+    <span class="lab">顯示</span>
+    <button type="button" data-filter="all">全部</button>
+    <button type="button" data-filter="undone">未完成</button>
+    <button type="button" data-filter="done">已完成</button>
+    <button type="button" data-filter="changed">有改動</button>
+  </div>
+  <div class="search"><input id="q" type="search" placeholder="搜尋 Tree No.／品種／ Remedial／種植位置" autocomplete="off"></div>
+  <input id="file" type="file" accept=".xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel">
+</div>
+<div class="toolbar bulk-prefix" id="bulkPrefix">
+  <span class="lab">選中行</span>
+  <button type="button" id="btnMarkDone">完成</button>
+</div>
+
+<main>
+  <div class="drop-hint" id="dropHint">
+    <strong>匯入 Tree Inventory Record（.xlsx）</strong>
+    拖放檔案到呢度，或撳上面「匯入 Excel」。資料只喺你嘅瀏覽器處理，唔會上載到伺服器。
+  </div>
+  <div class="sheet-wrap" id="wrap" hidden>
+    <table class="sheet" id="table">
+      <colgroup>
+        <col class="c-num"><col class="c-tree"><col class="c-sp">
+        <col class="c-h"><col class="c-s"><col class="c-dbh">
+        <col class="c-tri"><col class="c-rem"><col class="c-pl"><col class="c-hf">
+      </colgroup>
+      <thead>
+        <tr>
+          <th class="c-num" title="撳序號標記完成">#</th>
+          <th class="c-tree">Tree No.</th>
+          <th>Species</th>
+          <th>H <span class="u">m</span></th>
+          <th>S <span class="u">m</span></th>
+          <th>DBH <span class="u">mm</span></th>
+          <th>Triage</th>
+          <th>Remedial</th>
+          <th>Loc</th>
+          <th>H / F</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+</main>
+
+<div id="numpad">
+  <div class="numpad-bar">
+    <div class="lab" id="numpadLabel">H（m）</div>
+    <button type="button" class="danger-lite" id="numpadClear">清除</button>
+    <button type="button" class="secondary" id="numpadNext">下一個</button>
+    <button type="button" class="primary" id="numpadDone">完成</button>
+  </div>
+  <div class="numpad-grid" id="numpadGrid"></div>
+</div>
+
+<div id="editorBar">
+  <div class="editor-bar-top">
+    <div class="lab" id="editorLabel">編輯</div>
+    <button type="button" class="secondary" id="editorNext">下一個</button>
+    <button type="button" class="primary" id="editorDone">完成</button>
+  </div>
+  <input id="editorInput" type="text" inputmode="text" enterkeyhint="done" lang="zh-HK" autocomplete="off" autocorrect="off" spellcheck="false">
+  <div class="chip-row" id="editorChips"></div>
+  <div id="editorExtra"></div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<dialog class="modal" id="clearDlg">
+  <div class="modal-body">
+    <h3>清除全部記錄？</h3>
+    <p>確定要清除已匯入同已改嘅資料？可用「上一步」復原。</p>
+    <div class="modal-actions">
+      <button type="button" class="secondary" id="clearCancel">取消</button>
+      <button type="button" class="danger" id="clearConfirm">確認清除</button>
+    </div>
+  </div>
+</dialog>
+<dialog class="modal" id="unlockDlg">
+  <div class="modal-body">
+    <h3>解鎖已完成資料？</h3>
+    <p>此行已完成並鎖定，以免不小心改動。確定解鎖後，先可以編輯。</p>
+    <div class="modal-actions">
+      <button type="button" class="secondary" id="unlockCancel">取消</button>
+      <button type="button" id="unlockConfirm">確定解鎖</button>
+    </div>
+  </div>
+</dialog>
+<dialog class="modal" id="importDlg">
+  <div class="modal-body">
+    <h3>匯入資料</h3>
+    <p id="importMsg"></p>
+    <div class="modal-actions">
+      <button type="button" class="secondary" id="importCancel">取消</button>
+      <button type="button" id="importReplace">取代現有</button>
+    </div>
+  </div>
+</dialog>
+<dialog class="modal" id="exportEmptyDlg">
+  <div class="modal-body">
+    <h3>沒有改動</h3>
+    <p>而家冇任何儲存格同匯入值唔同。仍可匯出只有表頭嘅空白改動表。</p>
+    <div class="modal-actions">
+      <button type="button" class="secondary" id="exportEmptyCancel">取消</button>
+      <button type="button" id="exportEmptyConfirm">仍然匯出</button>
+    </div>
+  </div>
+</dialog>
+
+<script src="./vendor/xlsx.full.min.js"></script>
+<script src="./lib.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

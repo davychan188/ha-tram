@@ -1,0 +1,18 @@
+# Local survey data — do not publish
+samples/
+*.xlsx
+!vendor/**
+
+# Test output
+tests/out-*.xlsx
+tests/out-changed.xlsx
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp
+*.swo
+.idea/
+.vscode/

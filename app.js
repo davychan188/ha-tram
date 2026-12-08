@@ -2,7 +2,20 @@
 (function () {
   "use strict";
   const Lib = window.TreeFieldLib;
-  const PAGE_SIZE = Lib.PAGE_SIZE;
+  const PAGE_SIZE = Lib.PAGE_SIZE || 30;
+  const PAGE_SIZES = Lib.PAGE_SIZES || [30, 50];
+
+  function normalizePageSize(v) {
+    const n = parseInt(v, 10);
+    return PAGE_SIZES.indexOf(n) >= 0 ? n : PAGE_SIZE;
+  }
+
+  function isForm2Row(row) {
+    if (!row) return false;
+    if (/form\s*2/i.test(String(row.remedial || ""))) return true;
+    // Remedial stored as "Others" but the Others text itself is a Form 2 assessment.
+    return /^others$/i.test(String(row.remedial || "").trim()) && /form\s*2/i.test(String(row.remOthers || ""));
+  }
   const STORE_KEY = "ha-tram-v1";
   const UNDO_MAX = 50;
 
@@ -17,6 +30,7 @@
     rows: [],
     originals: {},
     page: 0,
+    pageSize: PAGE_SIZE,
     filter: "all",
     query: "",
     activeId: "",
@@ -47,6 +61,7 @@
       lockCompleted: state.lockCompleted,
       activeId: state.activeId,
       page: state.page,
+      pageSize: state.pageSize,
       filter: state.filter
     }));
   }
@@ -59,6 +74,7 @@
     state.lockCompleted = data.lockCompleted !== false;
     state.activeId = data.activeId || "";
     state.page = data.page || 0;
+    state.pageSize = normalizePageSize(data.pageSize);
     state.filter = data.filter || "all";
   }
 
@@ -166,14 +182,22 @@
 
   function rowMatchesQuery(row, q) {
     if (!q) return true;
+    const remedialText = Lib.formatRemedial(row.remedial, row.remOthers);
     const blob = [
       row.treeNo, row.species,
       Lib.abbreviatePlanting(row.planting), row.planting,
       row.triage, row.cavity, Lib.formatCavity(row.cavity),
       Lib.formatHealthForm(row.health, row.form),
-      Lib.formatRemarksRow(row), row.notInspected
-    ].join(" ").toLowerCase();
-    return blob.indexOf(q) >= 0;
+      Lib.formatRemarksRow(row), row.notInspected,
+      row.remedial, row.remOthers, remedialText,
+      /form\s*2/i.test([row.remedial, row.remOthers, remedialText].join(" ")) ? "form2 form 2" : "",
+      row.form2Attached
+    ].map((v) => (v == null ? "" : String(v))).join(" ").toLowerCase();
+    if (blob.indexOf(q) >= 0) return true;
+    // Space-insensitive match so "form 2" and "form2" both hit.
+    const qCompact = q.replace(/\s+/g, "");
+    if (!qCompact) return true;
+    return blob.replace(/\s+/g, "").indexOf(qCompact) >= 0;
   }
 
   function filteredIndexes() {
@@ -191,11 +215,12 @@
 
   function pageIndexes() {
     const all = filteredIndexes();
-    const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE) || 1);
+    const size = normalizePageSize(state.pageSize);
+    const pages = Math.max(1, Math.ceil(all.length / size) || 1);
     if (state.page >= pages) state.page = pages - 1;
     if (state.page < 0) state.page = 0;
-    const start = state.page * PAGE_SIZE;
-    return { all, slice: all.slice(start, start + PAGE_SIZE), pages };
+    const start = state.page * size;
+    return { all, slice: all.slice(start, start + size), pages };
   }
 
   function updateCount() {
@@ -279,6 +304,9 @@
     $("pageLabel").textContent = "第 " + (info.pages ? state.page + 1 : 1) + " / " + info.pages + " 頁";
     $("btnPrev").disabled = state.page <= 0;
     $("btnNext").disabled = state.page >= info.pages - 1;
+    document.querySelectorAll("#pageSize button[data-size]").forEach((btn) => {
+      btn.classList.toggle("on", normalizePageSize(btn.getAttribute("data-size")) === normalizePageSize(state.pageSize));
+    });
     document.querySelectorAll("#viewFilter button[data-filter]").forEach((btn) => {
       btn.classList.toggle("on", btn.getAttribute("data-filter") === state.filter);
     });
@@ -303,6 +331,7 @@
       if (row.done) tr.classList.add("done");
       if (row.id === state.activeId) tr.classList.add("active");
       if (row.notInspected && /removed/i.test(row.notInspected)) tr.classList.add("removed");
+      if (isForm2Row(row)) tr.classList.add("form2-row");
       if (q && rowMatchesQuery(row, q)) tr.classList.add("search-hit");
       tr.dataset.id = row.id;
 
@@ -919,6 +948,16 @@
   function wire() {
     $("btnPrev").addEventListener("click", () => { state.page--; save(); render(); });
     $("btnNext").addEventListener("click", () => { state.page++; save(); render(); });
+    document.querySelectorAll("#pageSize button[data-size]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const size = normalizePageSize(btn.getAttribute("data-size"));
+        if (size === state.pageSize) return;
+        state.pageSize = size;
+        state.page = 0;
+        save();
+        render();
+      });
+    });
     $("btnUndo").addEventListener("click", undo);
     $("btnRedo").addEventListener("click", redo);
     $("btnExport").addEventListener("click", doExport);

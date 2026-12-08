@@ -6,7 +6,8 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  var PAGE_SIZE = 10;
+  var PAGE_SIZE = 30;
+  var PAGE_SIZES = [30, 50];
 
   /* Light yellow / light orange — used for Triage Colour column in the UI and export. */
   var TRIAGE = {
@@ -1072,6 +1073,7 @@
 
   return {
     PAGE_SIZE: PAGE_SIZE,
+    PAGE_SIZES: PAGE_SIZES,
     TRIAGE: TRIAGE,
     CHANGED: CHANGED,
     DONE: DONE,

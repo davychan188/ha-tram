@@ -12,9 +12,8 @@
 
   function isForm2Row(row) {
     if (!row) return false;
-    if (/form\s*2/i.test(String(row.remedial || ""))) return true;
-    // Remedial stored as "Others" but the Others text itself is a Form 2 assessment.
-    return /^others$/i.test(String(row.remedial || "").trim()) && /form\s*2/i.test(String(row.remOthers || ""));
+    // Highlight only when Remedial Action itself is Form 2 (not Others text mentioning Form 2).
+    return /form\s*2/i.test(String(row.remedial || ""));
   }
   const STORE_KEY = "ha-tram-v1";
   const UNDO_MAX = 50;

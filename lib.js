@@ -1102,6 +1102,7 @@
     formatRemarksRow: formatRemarksRow,
     parseRemarks: parseRemarks,
     remarksList: remarksList,
+    remarksNoteOf: remarksNoteOf,
     formatNumber: formatNumber,
     parseNumber: parseNumber,
     changedFields: changedFields,

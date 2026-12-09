@@ -631,9 +631,12 @@
 
 
   function fillRemarksEditor(row, label, input, search, chips, extra) {
-    const current = Lib.remarksList(row).slice();
-    const note = Lib.remarksNoteOf(row);
-    state.editor = { id: row.id, key: "remarks", defects: current, note: note, filter: (state.editor && state.editor.filter) || "" };
+    const prev = state.editor;
+    const keepDraft = prev && prev.key === "remarks" && prev.id === row.id && Array.isArray(prev.defects);
+    const current = keepDraft ? prev.defects.slice() : Lib.remarksList(row).slice();
+    const note = keepDraft && prev.note != null ? prev.note : Lib.remarksNoteOf(row);
+    const filter = keepDraft ? (prev.filter || "") : "";
+    state.editor = { id: row.id, key: "remarks", defects: current, note: note, filter: filter };
     label.textContent = (row.treeNo || "") + " · Remarks（可多選官方缺陷）";
     input.style.display = "none";
     if (search) {
@@ -742,7 +745,6 @@
     chips.replaceChildren();
     extra.replaceChildren();
     fillRemarksEditor(row, label, input, search, chips, extra);
-    if (search && !search.hidden) search.focus();
   }
 
   function buildConditionPad(row) {

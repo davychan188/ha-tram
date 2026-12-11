@@ -18,3 +18,7 @@
 8. 改過嘅儲存格會標示。Triage 欄跟淺黃／淺橙填色。種植位置用簡寫：RP、SL、TP、KP、KP(C)。品種只顯示中文名；Health／Form 同一格（例如 `F / P`）。
 9. iPad mini 直向一頁會顯示全部欄（#、No.、Species、H、S、DBH、Cav、Triage、Loc、H/F、Remarks），唔使左右掃。多棵樹仍可翻頁（每頁可選 30 或 50 棵）。
 10. 填完記得 **匯出改動 Excel**（只含有改動的列；冇 Remedial 欄）。改錯可以撳 **上一步**。
+
+## 資料儲存
+
+匯入同改動會自動寫入瀏覽器 localStorage。Safari／iPad 右滑返回唔會再用空白舊畫面蓋過新資料。請仍定期 **匯出改動 Excel** 做備份。清除網站資料、私人模式結束、或儲存被封鎖時，資料仍可能冇。

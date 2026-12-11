@@ -34,11 +34,13 @@
     query: "",
     activeId: "",
     lockCompleted: true,
+    revision: 0,
     undo: [],
     redo: [],
     editor: null,
     pendingFile: null,
-    pendingUnlock: null
+    pendingUnlock: null,
+    syncingFromStorage: false
   };
 
   function $(id) { return document.getElementById(id); }
@@ -61,7 +63,9 @@
       activeId: state.activeId,
       page: state.page,
       pageSize: state.pageSize,
-      filter: state.filter
+      filter: state.filter,
+      query: state.query,
+      revision: state.revision || 0
     }));
   }
 
@@ -75,41 +79,162 @@
     state.page = data.page || 0;
     state.pageSize = normalizePageSize(data.pageSize);
     state.filter = data.filter || "all";
+    state.query = data.query || "";
+    state.revision = Number(data.revision) || 0;
   }
 
-  function save() {
+  function readStored() {
     try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.rows)) return null;
+      return data;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function nextRevision() {
+    const stored = readStored();
+    const a = Number(state.revision) || 0;
+    const b = stored ? (Number(stored.revision) || 0) : 0;
+    return Math.max(a, b) + 1;
+  }
+
+  function migrateOriginals(originals) {
+    Object.keys(originals || {}).forEach((id) => {
+      const o = originals[id];
+      if (o && o.cavity == null) o.cavity = "";
+      if (o && !Array.isArray(o.remarksDefects)) {
+        const parsed = Lib.parseRemarks(o.remarks || "");
+        o.remarksDefects = parsed.defects;
+        o.remarksNote = o.remarksNote || parsed.note;
+      }
+    });
+  }
+
+  function hydrateFromData(data, opts) {
+    opts = opts || {};
+    if (!data || !Array.isArray(data.rows)) return false;
+    state.syncingFromStorage = true;
+    try {
+      applySnapshot(data);
+      migrateRows(state.rows);
+      migrateOriginals(state.originals);
+      if ($("job")) $("job").value = state.job;
+      if ($("lockCompletedChk")) $("lockCompletedChk").checked = !!state.lockCompleted;
+      if ($("q") && document.activeElement !== $("q")) $("q").value = state.query || "";
+      hideEditors();
+      render();
+      if (opts.toastMsg) toast(opts.toastMsg);
+      return true;
+    } finally {
+      state.syncingFromStorage = false;
+    }
+  }
+
+  function syncFromStorage(reason) {
+    const stored = readStored();
+    if (!stored) {
+      // Storage empty/missing: if this page still shows rows, another tab may have cleared.
+      // Only blank the UI when we know storage was intentionally emptied (revision present as 0 rows).
+      return false;
+    }
+    const storedRev = Number(stored.revision) || 0;
+    const myRev = Number(state.revision) || 0;
+    const storedRows = stored.rows.length;
+    const myRows = state.rows.length;
+    const mustTake =
+      storedRev > myRev ||
+      (storedRows > 0 && myRows === 0) ||
+      (storedRows === 0 && myRows > 0 && storedRev >= myRev) ||
+      reason === "pageshow-persisted";
+    if (!mustTake && storedRev === myRev && storedRows === myRows) {
+      // Same revision: still refresh UI from storage after bfcache so screen matches disk.
+      if (reason === "pageshow") {
+        return hydrateFromData(stored, {});
+      }
+      return false;
+    }
+    if (!mustTake && reason !== "pageshow" && reason !== "pageshow-persisted" && reason !== "storage") {
+      return false;
+    }
+    const msg =
+      reason === "storage" ? "另一個分頁更新咗資料，已同步" :
+      (storedRows > 0 && myRows === 0) ? "已還原已儲存嘅資料" :
+      (storedRows === 0 && myRows > 0) ? "已同步：資料已喺其他地方清除" :
+      "";
+    return hydrateFromData(stored, { toastMsg: msg });
+  }
+
+  function save(opts) {
+    opts = opts || {};
+    const force = !!opts.force;
+    if (state.syncingFromStorage) {
+      syncUndoButtons();
+      return false;
+    }
+    try {
+      if (!force) {
+        const stored = readStored();
+        if (stored) {
+          const storedRev = Number(stored.revision) || 0;
+          const myRev = Number(state.revision) || 0;
+          if (storedRev > myRev) {
+            hydrateFromData(stored, { toastMsg: "已載入較新嘅儲存資料，冇覆寫" });
+            syncUndoButtons();
+            return false;
+          }
+          if (state.rows.length === 0 && stored.rows.length > 0) {
+            hydrateFromData(stored, { toastMsg: "已還原已儲存嘅資料，冇覆寫" });
+            syncUndoButtons();
+            return false;
+          }
+        }
+      }
       const payload = snapshotData();
       payload.query = state.query;
       payload.savedAt = new Date().toISOString();
+      payload.revision = nextRevision();
       localStorage.setItem(STORE_KEY, JSON.stringify(payload));
-    } catch (e) {}
-    syncUndoButtons();
+      state.revision = payload.revision;
+      syncUndoButtons();
+      return true;
+    } catch (e) {
+      const name = e && e.name ? e.name : "";
+      const detail = name === "QuotaExceededError"
+        ? "儲存空間已滿，請匯出改動後再清除部分網站資料。"
+        : ("瀏覽器拒絕儲存（" + (name || "錯誤") + "）。請檢查是否私人模式或已封鎖網站資料。");
+      toast("無法儲存資料：" + detail);
+      console.error("HA TRAM save failed", e);
+      syncUndoButtons();
+      return false;
+    }
   }
 
   function loadStore() {
     try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return false;
-      const data = JSON.parse(raw);
-      if (!data || !Array.isArray(data.rows)) return false;
+      const data = readStored();
+      if (!data) return false;
       applySnapshot(data);
       migrateRows(state.rows);
-      Object.keys(state.originals || {}).forEach((id) => {
-        const o = state.originals[id];
-        if (o && o.cavity == null) o.cavity = "";
-        if (o && !Array.isArray(o.remarksDefects)) {
-          const parsed = Lib.parseRemarks(o.remarks || "");
-          o.remarksDefects = parsed.defects;
-          o.remarksNote = o.remarksNote || parsed.note;
-        }
-      });
-      if (data.query) state.query = data.query;
-      $("job").value = state.job;
-      $("lockCompletedChk").checked = !!state.lockCompleted;
+      migrateOriginals(state.originals);
+      if ($("job")) $("job").value = state.job;
+      if ($("lockCompletedChk")) $("lockCompletedChk").checked = !!state.lockCompleted;
+      if ($("q")) $("q").value = state.query || "";
       return data.rows.length > 0;
     } catch (e) {
       return false;
+    }
+  }
+
+  function persistOpenEditor() {
+    if (!state.editor) return;
+    try {
+      settleEditor();
+    } catch (e) {
+      console.error("HA TRAM settle on hide failed", e);
     }
   }
 
@@ -141,7 +266,7 @@
     $("job").value = state.job;
     $("lockCompletedChk").checked = !!state.lockCompleted;
     hideEditors();
-    save();
+    save({ force: true });
     render();
     toast("已還原上一步");
   }
@@ -153,7 +278,7 @@
     $("job").value = state.job;
     $("lockCompletedChk").checked = !!state.lockCompleted;
     hideEditors();
-    save();
+    save({ force: true });
     render();
     toast("已重做");
   }
@@ -868,7 +993,7 @@
       $("job").value = state.job;
     }
     hideEditors();
-    save();
+    save({ force: true });
     render();
     toast("已匯入 " + parsed.rows.length + " 棵");
   }
@@ -983,7 +1108,7 @@
       state.activeId = "";
       state.page = 0;
       hideEditors();
-      save();
+      save({ force: true });
       render();
       toast("已清除");
     });
@@ -1067,6 +1192,21 @@
       ev.preventDefault();
       const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
       if (f) handleFile(f);
+    });
+
+    window.addEventListener("pageshow", (ev) => {
+      // Safari / iPad 右滑返回會用 bfcache 還原舊畫面；要以 localStorage 為準。
+      syncFromStorage(ev.persisted ? "pageshow-persisted" : "pageshow");
+    });
+    window.addEventListener("storage", (ev) => {
+      if (ev.key !== STORE_KEY) return;
+      syncFromStorage("storage");
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") persistOpenEditor();
+    });
+    window.addEventListener("pagehide", () => {
+      persistOpenEditor();
     });
 
     if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {

@@ -1,4 +1,4 @@
-const CACHE = "ha-tram-v5";
+const CACHE = "ha-tram-v6";
 const ASSETS = [
   "./",
   "./index.html",

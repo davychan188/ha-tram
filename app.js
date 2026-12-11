@@ -3,7 +3,7 @@
   "use strict";
   const Lib = window.TreeFieldLib;
   const PAGE_SIZE = Lib.PAGE_SIZE || 30;
-  const PAGE_SIZES = Lib.PAGE_SIZES || [30, 50];
+  const PAGE_SIZES = Lib.PAGE_SIZES || [30, 50, 100];
 
   function normalizePageSize(v) {
     const n = parseInt(v, 10);

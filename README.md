@@ -16,7 +16,7 @@
 6. **Cavity** 來自 Form 1 嘅 Cavity 欄（YES／NO），表內以 Y／N 顯示。
 7. **Remarks** 可多選官方缺陷名單（同 Tree Assessment 官方缺陷清單），並可加短註。常用項（例如 Leaning、Wilting、Decay on trunk）喺快捷掣。
 8. 改過嘅儲存格會標示。Triage 欄跟淺黃／淺橙填色。種植位置用簡寫：RP、SL、TP、KP、KP(C)。品種只顯示中文名；Health／Form 同一格（例如 `F / P`）。
-9. iPad mini 直向一頁會顯示全部欄（#、No.、Species、H、S、DBH、Cav、Triage、Loc、H/F、Remarks），唔使左右掃。多棵樹仍可翻頁（每頁可選 30 或 50 棵）。
+9. iPad mini 直向一頁會顯示全部欄（#、No.、Species、H、S、DBH、Cav、Triage、Loc、H/F、Remarks），唔使左右掃。多棵樹仍可翻頁（每頁可選 30、50 或 100 棵）。
 10. 填完記得 **匯出改動 Excel**（只含有改動的列；冇 Remedial 欄）。改錯可以撳 **上一步**。
 
 ## 資料儲存

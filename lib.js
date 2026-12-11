@@ -7,7 +7,7 @@
   "use strict";
 
   var PAGE_SIZE = 30;
-  var PAGE_SIZES = [30, 50];
+  var PAGE_SIZES = [30, 50, 100];
 
   /* Light yellow / light orange — used for Triage Colour column in the UI and export. */
   var TRIAGE = {

@@ -1040,7 +1040,13 @@
     return get("year") + "-" + get("month") + "-" + get("day") + " " + get("hour") + ":" + get("minute") + " HKT";
   }
 
-  function downloadBlob(blob, filename) {
+  function isAppleTouchDevice() {
+    const ua = navigator.userAgent || "";
+    if (/iPad|iPhone|iPod/.test(ua)) return true;
+    return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  }
+
+  function saveBlobWithAnchor(blob, filename) {
     const a = document.createElement("a");
     const url = URL.createObjectURL(blob);
     a.href = url;
@@ -1049,7 +1055,26 @@
     a.style.display = "none";
     document.body.appendChild(a);
     a.click();
-    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 2000);
+    // iPad Safari / Excel may still be reading the blob after a couple of seconds.
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 60000);
+  }
+
+  function downloadBlob(blob, filename) {
+    const type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const file = new File([blob], filename, { type: type });
+    if (isAppleTouchDevice() && navigator.share && navigator.canShare) {
+      try {
+        if (navigator.canShare({ files: [file] })) {
+          navigator.share({ files: [file], title: filename }).catch((err) => {
+            if (err && err.name === "AbortError") return;
+            saveBlobWithAnchor(blob, filename);
+          });
+          return "share";
+        }
+      } catch (e) {}
+    }
+    saveBlobWithAnchor(blob, filename);
+    return "download";
   }
 
   function doExport() {
@@ -1067,8 +1092,9 @@
   function writeExport() {
     const built = Lib.buildExportXlsxBytes(state.rows, state.originals, state.meta, { exportedAt: hkStamp() });
     const name = Lib.defaultExportFileName(state.job || Lib.jobFromMeta(state.meta), ".xlsx");
-    downloadBlob(new Blob([built.bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), name);
-    toast(built.model.changedCount ? "已匯出 " + built.model.changedCount + " 條有改動的列" : "已匯出空白改動表");
+    const how = downloadBlob(new Blob([built.bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), name);
+    const base = built.model.changedCount ? "已匯出 " + built.model.changedCount + " 條有改動的列" : "已匯出空白改動表";
+    toast(how === "share" ? base + "。請揀「儲存到檔案」，再用 Excel 或「檔案」打開" : base);
   }
 
   function wire() {

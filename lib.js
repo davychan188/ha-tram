@@ -1014,8 +1014,8 @@
       '<sheetFormatPr defaultRowHeight="18"/>' +
       colWidthXml(cols) +
       "<sheetData>" + rows.join("") + "</sheetData>" +
-      '<mergeCells count="2"><mergeCell ref="A1:' + mergeLast + '1"/><mergeCell ref="A2:' + mergeLast + '2"/></mergeCells>' +
       '<autoFilter ref="A3:' + lastCol + lastRow + '"/>' +
+      '<mergeCells count="2"><mergeCell ref="A1:' + mergeLast + '1"/><mergeCell ref="A2:' + mergeLast + '2"/></mergeCells>' +
       "</worksheet>";
   }
 
